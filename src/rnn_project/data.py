@@ -5,8 +5,6 @@ from pathlib import Path
 
 # 导入 PyTorch，用它把字符编号转换成张量。
 import torch
-# 导入数据加载工具：Dataset 定义样本，DataLoader 负责自动分批。
-from torch.utils.data import DataLoader, Dataset
 
 
 class Vocabulary:
@@ -46,7 +44,7 @@ class Vocabulary:
         return cls(state["characters"])
 
 
-class CharacterSequenceDataset(Dataset):
+class CharacterSequenceDataset:
     """把一长串字符编号切成“输入”和“正确答案”组成的样本。"""
 
     def __init__(self, token_ids: list[int], sequence_length: int) -> None:
@@ -81,11 +79,42 @@ def load_corpus(path: Path) -> str:
 
 def create_data_loader(
     path: Path, sequence_length: int, batch_size: int, shuffle: bool = True
-) -> tuple[DataLoader, Vocabulary]:
-    """依次建立词表、数据集和自动分批的数据加载器。"""
+) -> tuple["BatchLoader", Vocabulary]:
+    """依次建立词表、数据集和项目自己实现的分批器。"""
     text = load_corpus(path)
     vocabulary = Vocabulary(list(text))
     token_ids = vocabulary.encode(text)
     dataset = CharacterSequenceDataset(token_ids, sequence_length)
-    loader = DataLoader(dataset, batch_size=batch_size, shuffle=shuffle)
+    loader = BatchLoader(dataset, batch_size=batch_size, shuffle=shuffle)
     return loader, vocabulary
+
+
+class BatchLoader:
+    """显式把若干训练样本堆叠成批次，不把分批逻辑藏进 DataLoader。"""
+
+    def __init__(
+        self, dataset: CharacterSequenceDataset, batch_size: int, shuffle: bool
+    ) -> None:
+        if batch_size < 1:
+            raise ValueError("批次大小必须大于 0。")
+        self.dataset = dataset
+        self.batch_size = batch_size
+        self.shuffle = shuffle
+
+    def __len__(self) -> int:
+        """不足一个完整批次的剩余样本也算一个批次。"""
+        sample_count = len(self.dataset)
+        return (sample_count + self.batch_size - 1) // self.batch_size
+
+    def __iter__(self):
+        """生成 [B,T] 输入与答案；这里就是完整的 shuffle 和 batch 逻辑。"""
+        sample_indices = list(range(len(self.dataset)))
+        if self.shuffle:
+            sample_indices = torch.randperm(len(self.dataset)).tolist()
+
+        for start in range(0, len(sample_indices), self.batch_size):
+            current_indices = sample_indices[start : start + self.batch_size]
+            samples = [self.dataset[index] for index in current_indices]
+            inputs = torch.stack([sample[0] for sample in samples])
+            targets = torch.stack([sample[1] for sample in samples])
+            yield inputs, targets

@@ -28,8 +28,6 @@ def load_model(path, device: torch.device) -> tuple[CharacterRNN, Vocabulary]:
     ).to(device)
     # 把训练得到的参数放入刚刚创建的模型结构。
     model.load_state_dict(checkpoint["model_state"])
-    # 切换为评估模式，明确告诉 PyTorch 当前不会训练。
-    model.eval()
     # 同时返回模型和词表，因为文字生成需要二者配合。
     return model, vocabulary
 
@@ -56,7 +54,7 @@ def generate_text(
     prompt_tensor = torch.tensor([prompt_ids], dtype=torch.long, device=device)
     # 先读最后一字之前的内容，因为最后一字会在生成循环中作为首次输入。
     if len(prompt_ids) > 1:
-        _, hidden = model(prompt_tensor[:, :-1])
+        _, hidden = model.forward(prompt_tensor[:, :-1])
     else:
         # 单字开头没有更早的上下文，所以让 RNN 自动创建全零隐藏状态。
         hidden = None
@@ -65,11 +63,19 @@ def generate_text(
 
     for _ in range(length):
         current = torch.tensor([[current_id]], dtype=torch.long, device=device)
-        logits, hidden = model(current, hidden)
-        # 温度调节随机程度，softmax 再把分数转换成总和为 1 的概率。
-        probabilities = torch.softmax(logits[0, -1] / temperature, dim=-1)
-        # multinomial 按概率抽取一个字符，而不是永远选择分数最高的字符。
-        current_id = int(torch.multinomial(probabilities, num_samples=1).item())
+        logits, hidden = model.forward(current, hidden)
+        # 先取唯一批次、最后时间步的 V 个分数，再用温度调节随机程度。
+        scaled_logits = logits[0, -1] / temperature
+        # 减去最大分数，防止下一行 exp 发生数值溢出。
+        shifted_logits = scaled_logits - scaled_logits.max()
+        # softmax 分子是每个平移后分数的指数。
+        exponentials = torch.exp(shifted_logits)
+        # 每个指数除以全部指数之和，得到总和为 1 的概率。
+        probabilities = exponentials / exponentials.sum()
+        # 手写按概率抽样：随机数落入哪一段累计概率，就选哪个字符。
+        random_number = torch.rand((), device=device)
+        cumulative_probabilities = torch.cumsum(probabilities, dim=0)
+        current_id = int((cumulative_probabilities < random_number).sum().item())
         generated_ids.append(current_id)
 
     return prompt + vocabulary.decode(generated_ids)

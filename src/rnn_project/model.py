@@ -3,19 +3,15 @@
 # math 提供平方根，用于控制随机参数的初始范围。
 import math
 
-# PyTorch 只负责张量计算和自动求导，不再使用封装好的 RNN 网络层。
+# PyTorch 只负责张量及基础数学计算，不使用自动求导和网络层基类。
 import torch
-# nn.Module 负责统一管理参数，nn.Parameter 标记需要学习的张量。
-from torch import nn
 
 
-class CharacterRNN(nn.Module):
+class CharacterRNN:
     """不用 Embedding、RNN 和 Linear 层，逐步写出普通 RNN 前向计算。"""
 
     def __init__(self, vocab_size: int, embedding_size: int, hidden_size: int) -> None:
         """创建字符向量表、循环计算参数和输出计算参数。"""
-        # 必须先初始化父类，PyTorch 才能找到并保存下面定义的所有参数。
-        super().__init__()
         # 词表只有一种字符时没有真正的“下一个字符分类”问题。
         if vocab_size < 2:
             raise ValueError("词表至少需要两个不同字符。")
@@ -31,23 +27,17 @@ class CharacterRNN(nn.Module):
         self.hidden_size = hidden_size
 
         # [V,E]：每一行是一个字符的向量；稍后直接用字符编号选中对应行。
-        self.embedding_table = nn.Parameter(torch.empty(vocab_size, embedding_size))
+        self.embedding_table = torch.empty(vocab_size, embedding_size)
         # [E,H]：把当前字符向量从 E 维转换成 H 维信息。
-        self.weight_input_to_hidden = nn.Parameter(
-            torch.empty(embedding_size, hidden_size)
-        )
+        self.weight_input_to_hidden = torch.empty(embedding_size, hidden_size)
         # [H,H]：把上一时刻的记忆转换成当前时刻可以继续使用的信息。
-        self.weight_hidden_to_hidden = nn.Parameter(
-            torch.empty(hidden_size, hidden_size)
-        )
+        self.weight_hidden_to_hidden = torch.empty(hidden_size, hidden_size)
         # [H]：隐藏层偏置为每个隐藏维度提供一个可学习的基础偏移量。
-        self.bias_hidden = nn.Parameter(torch.zeros(hidden_size))
+        self.bias_hidden = torch.zeros(hidden_size)
         # [H,V]：把当前隐藏状态转换成 V 个候选字符的原始分数。
-        self.weight_hidden_to_output = nn.Parameter(
-            torch.empty(hidden_size, vocab_size)
-        )
+        self.weight_hidden_to_output = torch.empty(hidden_size, vocab_size)
         # [V]：输出偏置为每一种候选字符提供一个可学习的基础分数。
-        self.bias_output = nn.Parameter(torch.zeros(vocab_size))
+        self.bias_output = torch.zeros(vocab_size)
 
         # 单独调用初始化方法，让“创建参数”和“给参数初值”成为清晰的两步。
         self.reset_parameters()
@@ -59,19 +49,57 @@ class CharacterRNN(nn.Module):
         # 隐藏计算权重的范围由隐藏维度决定。
         hidden_bound = 1.0 / math.sqrt(self.hidden_size)
         # uniform_ 表示直接把张量填成指定区间内均匀分布的随机数。
-        nn.init.uniform_(self.embedding_table, -embedding_bound, embedding_bound)
+        self.embedding_table.uniform_(-embedding_bound, embedding_bound)
         # 初始化“当前输入到隐藏状态”的权重。
-        nn.init.uniform_(
-            self.weight_input_to_hidden, -embedding_bound, embedding_bound
-        )
+        self.weight_input_to_hidden.uniform_(-embedding_bound, embedding_bound)
         # 初始化“旧隐藏状态到新隐藏状态”的权重。
-        nn.init.uniform_(
-            self.weight_hidden_to_hidden, -hidden_bound, hidden_bound
-        )
+        self.weight_hidden_to_hidden.uniform_(-hidden_bound, hidden_bound)
         # 初始化“隐藏状态到输出分数”的权重。
-        nn.init.uniform_(
-            self.weight_hidden_to_output, -hidden_bound, hidden_bound
-        )
+        self.weight_hidden_to_output.uniform_(-hidden_bound, hidden_bound)
+
+    def named_parameters(self) -> list[tuple[str, torch.Tensor]]:
+        """显式列出六个需要学习的参数，不依赖 nn.Module 自动发现。"""
+        # 列表中写出的顺序，也是训练代码遍历和更新参数的顺序。
+        return [
+            ("embedding_table", self.embedding_table),
+            ("weight_input_to_hidden", self.weight_input_to_hidden),
+            ("weight_hidden_to_hidden", self.weight_hidden_to_hidden),
+            ("bias_hidden", self.bias_hidden),
+            ("weight_hidden_to_output", self.weight_hidden_to_output),
+            ("bias_output", self.bias_output),
+        ]
+
+    def to(self, device: torch.device) -> "CharacterRNN":
+        """显式把每个参数移动到 CPU 或 GPU，并返回模型自己。"""
+        # setattr(obj, name, value) 等价于执行 obj.name = value，但 name 可来自循环。
+        for name, parameter in self.named_parameters():
+            setattr(self, name, parameter.to(device))
+        # 返回 self 后，调用者可以写 CharacterRNN(...).to(device)。
+        return self
+
+    def state_dict(self) -> dict[str, torch.Tensor]:
+        """显式复制全部参数，组成可以保存的名字到张量映射。"""
+        # clone 创建独立数据，防止之后修改模型时连带改变存档字典。
+        return {
+            name: parameter.detach().clone()
+            for name, parameter in self.named_parameters()
+        }
+
+    def load_state_dict(self, state: dict[str, torch.Tensor]) -> None:
+        """按名字检查并复制存档参数，不依赖 nn.Module 的加载逻辑。"""
+        # 当前模型给出期望的参数名字和形状，存档必须逐项匹配。
+        for name, parameter in self.named_parameters():
+            # 缺少任何参数都说明存档不完整，立即给出明确错误。
+            if name not in state:
+                raise ValueError(f"模型存档缺少参数：{name}")
+            # 形状不同意味着存档与当前模型结构不兼容。
+            if state[name].shape != parameter.shape:
+                raise ValueError(
+                    f"参数 {name} 形状不匹配："
+                    f"需要 {tuple(parameter.shape)}，实际 {tuple(state[name].shape)}"
+                )
+            # copy_ 把存档数值写入现有张量，模型属性仍指向同一参数对象。
+            parameter.copy_(state[name].to(parameter.device))
 
     def create_initial_hidden(
         self, batch_size: int, device: torch.device

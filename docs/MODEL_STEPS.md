@@ -15,7 +15,7 @@ bias_hidden              [H]     新记忆的偏置
 bias_output              [V]     字符分数的偏置
 ```
 
-`nn.Parameter` 不是一个神经网络层。它只是告诉 PyTorch：“这个张量是模型需要学习和保存的参数。”
+这些参数都是普通 `torch.Tensor`。`model.py` 的 `named_parameters()` 显式列出训练需要更新的六个张量，不依赖 `nn.Module` 自动发现。
 
 ## 2. 查询字符向量
 
@@ -58,7 +58,7 @@ logits = current_hidden @ weight_hidden_to_output + bias_output
 [B,H] @ [H,V] → [B,V]
 ```
 
-`logits` 是每种候选字符的原始分数，并不是概率。训练时 `CrossEntropyLoss` 会完成所需的概率与损失计算；生成时 `softmax` 会把它转换成总和为 1 的概率。
+`logits` 是每种候选字符的原始分数，并不是概率。`training.py` 中的 `cross_entropy_loss_and_gradient` 显式用 `exp`、求和、除法和 `log` 计算 softmax 交叉熵；生成阶段也显式把分数转换成概率。
 
 ## 5. 沿时间循环
 
@@ -72,14 +72,16 @@ logits = current_hidden @ weight_hidden_to_output + bias_output
 
 每一步的新隐藏状态都会传给下一步，这就是 RNN 能保存前文信息的原因。最后用 `torch.stack` 把每一步的 `[B,V]` 合并为 `[B,T,V]`。
 
-## 6. PyTorch 还负责什么
+## 6. 反向传播也在项目中展开
 
-项目仍然使用 PyTorch 完成以下通用工作：
+`training.py` 的 `backward_through_time` 从最后一个时间步向前循环。每一步依次计算输出层梯度、`tanh` 梯度、输入权重梯度、循环权重梯度和字符向量梯度，并把隐藏状态梯度继续传给前一时间步。
+
+项目只让 PyTorch 完成以下基础数值工作：
 
 - `Tensor`：保存并高效计算多维数字。
-- `nn.Parameter`：登记需要学习的参数。
-- `loss.backward()`：自动计算梯度。
-- `Adam`：根据梯度更新参数。
-- 模型保存、设备选择和随机抽样。
+- 矩阵乘法、加减乘除、`exp`、`log` 和 `tanh`。
+- 模型文件的底层序列化，以及张量的 CPU/GPU 搬运。
 
-这样既能看清 RNN 的每一步前向运算，也不需要手写容易出错的微积分求导、显卡运算和参数更新器。
+参数枚举、模型状态字典、设备迁移和存档恢复对应的项目级逻辑，也分别写在 `CharacterRNN.named_parameters`、`state_dict`、`to` 和 `load_state_dict` 中。
+
+分批、损失、梯度、裁剪、SGD 更新和按概率抽样都由项目代码显式实现。

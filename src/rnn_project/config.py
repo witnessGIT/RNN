@@ -28,7 +28,7 @@ class ProjectConfig:
     hidden_size: int = 128
     # 完整阅读全部训练数据 30 次。
     epochs: int = 30
-    # 学习率控制模型每次更新参数的幅度。
+    # 学习率控制手写 SGD 每次更新参数的幅度。
     learning_rate: float = 0.01
     # 梯度裁剪可以减轻普通 RNN 常见的梯度爆炸问题。
     gradient_clip: float = 5.0
